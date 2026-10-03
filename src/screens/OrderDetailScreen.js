@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Alert, ActivityIndicator, TextInput, Modal, Image,
+  Alert, ActivityIndicator, TextInput, Modal, Image, Linking,
 } from 'react-native';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
@@ -252,6 +252,22 @@ export default function OrderDetailScreen({ route, navigation }) {
                 order.shipping_address.zip_code,
               ].filter(Boolean).join(', ')}
             </Text>
+            <TouchableOpacity
+              style={styles.navigateBtn}
+              onPress={() => {
+                const addr = [
+                  order.shipping_address.flat_no,
+                  order.shipping_address.landmark,
+                  order.shipping_address.city,
+                  order.shipping_address.state,
+                  order.shipping_address.zip_code,
+                ].filter(Boolean).join(', ');
+                const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(addr)}&travelmode=driving`;
+                Linking.openURL(url).catch(() => Alert.alert('Error', 'Could not open Maps'));
+              }}
+            >
+              <Text style={styles.navigateBtnText}>🗺️ Navigate</Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -495,4 +511,12 @@ const styles = StyleSheet.create({
   proofImage: { width: '100%', height: 160, borderRadius: 10, marginTop: 8, resizeMode: 'cover' },
   closeModalBtn: { padding: 12, alignItems: 'center', marginTop: 4 },
   closeModalText: { color: '#999', fontSize: 14 },
+  navigateBtn: {
+    backgroundColor: '#1a73e8',
+    borderRadius: 10,
+    padding: 12,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  navigateBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
 });
