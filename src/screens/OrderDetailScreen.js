@@ -1,0 +1,498 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  Alert, ActivityIndicator, TextInput, Modal, Image,
+} from 'react-native';
+import * as Location from 'expo-location';
+import * as ImagePicker from 'expo-image-picker';
+import { getOrderDetail, markDelivered, cancelOrder, setPaymentMethod, recordCashPayment, updateLocation } from '../api/api';
+
+function normalizeDate(value) {
+  if (!value) return null;
+  const cleaned = String(value).replace(/\[.*?\]$/, '');
+  const d = new Date(cleaned);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+export default function OrderDetailScreen({ route, navigation }) {
+  const { orderId } = route.params;
+  const [order, setOrder] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [tracking, setTracking] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState('');
+  const locationWatchRef = useRef(null);
+  const locationIntervalRef = useRef(null);
+
+  // Payment state
+  const [payMethod, setPayMethod] = useState('');
+  const [cashAmount, setCashAmount] = useState('');
+  const [receiverName, setReceiverName] = useState('');
+  const [savingPayment, setSavingPayment] = useState(false);
+
+  // Action modals
+  const [showDeliveredModal, setShowDeliveredModal] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [deliveryNotes, setDeliveryNotes] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
+  const [proofImage, setProofImage] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    fetchOrder();
+    return () => stopTracking();
+  }, [orderId]);
+
+  const fetchOrder = async () => {
+    setLoading(true);
+    try {
+      const res = await getOrderDetail(orderId);
+      const o = res.data?.data || res.data;
+      setOrder(o);
+      if (o.payment_mode === 'cash_on_delivery') {
+        setCashAmount(String(parseFloat(o.total_price || 0).toFixed(2)));
+      }
+    } catch (err) {
+      Alert.alert('Error', 'Failed to load order');
+      navigation.goBack();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const isTrackable = () => {
+    const s = order?.order_status?.toLowerCase();
+    return s === 'shipped' || s === 'out for delivery';
+  };
+
+  const startTracking = async () => {
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission Denied', 'Location permission is required for tracking.');
+      return;
+    }
+    setTracking(true);
+    setGpsStatus('Getting location…');
+
+    // Send location every 5 seconds
+    locationIntervalRef.current = setInterval(async () => {
+      try {
+        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        const { latitude, longitude, heading, speed } = loc.coords;
+        await updateLocation({
+          order_id: orderId,
+          lat: latitude,
+          lng: longitude,
+          heading: heading || null,
+          speed_kmh: speed != null ? Math.round(speed * 3.6) : null,
+        });
+        setGpsStatus(`Live • ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
+      } catch {
+        setGpsStatus('GPS error — retrying…');
+      }
+    }, 5000);
+  };
+
+  const stopTracking = () => {
+    if (locationIntervalRef.current) {
+      clearInterval(locationIntervalRef.current);
+      locationIntervalRef.current = null;
+    }
+    if (locationWatchRef.current) {
+      locationWatchRef.current.remove();
+      locationWatchRef.current = null;
+    }
+    setTracking(false);
+    setGpsStatus('');
+  };
+
+  const pickImage = async () => {
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission Denied', 'Camera permission required.');
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.7,
+      base64: true,
+    });
+    if (!result.canceled) {
+      setProofImage(result.assets[0]);
+    }
+  };
+
+  const handleSavePayment = async () => {
+    if (!payMethod) { Alert.alert('Error', 'Select payment method'); return; }
+    if (!receiverName.trim()) { Alert.alert('Error', 'Enter receiver name'); return; }
+    setSavingPayment(true);
+    try {
+      await setPaymentMethod(orderId, { payment_method: payMethod });
+      if (payMethod === 'cash') {
+        await recordCashPayment(orderId, {
+          cash_received_amount: parseFloat(cashAmount) || 0,
+          receiver_name: receiverName.trim(),
+        });
+      }
+      Alert.alert('Saved', 'Payment recorded.');
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.message || 'Failed to save payment');
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleMarkDelivered = async () => {
+    setSubmitting(true);
+    stopTracking();
+    try {
+      const body = { delivery_notes: deliveryNotes };
+      if (proofImage?.base64) body.delivery_image = proofImage.base64;
+      await markDelivered(orderId, body);
+      Alert.alert('✅ Delivered', 'Order marked as delivered!', [
+        { text: 'OK', onPress: () => navigation.goBack() }
+      ]);
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.message || 'Failed to mark delivered');
+    } finally {
+      setSubmitting(false);
+      setShowDeliveredModal(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!cancelReason.trim()) { Alert.alert('Error', 'Enter cancellation reason'); return; }
+    setSubmitting(true);
+    stopTracking();
+    try {
+      await cancelOrder(orderId, { cancellation_reason: cancelReason.trim() });
+      Alert.alert('Cancelled', 'Order cancelled.', [
+        { text: 'OK', onPress: () => navigation.goBack() }
+      ]);
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.message || 'Failed to cancel');
+    } finally {
+      setSubmitting(false);
+      setShowCancelModal(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color="#F5B800" />
+      </View>
+    );
+  }
+
+  if (!order) return null;
+
+  const isCOD = order.payment_mode === 'cash_on_delivery';
+
+  return (
+    <View style={styles.root}>
+      {/* Live tracking status bar */}
+      {tracking && (
+        <View style={styles.trackBar}>
+          <View style={styles.trackDot} />
+          <Text style={styles.trackText}>Live Location Sharing Active • {gpsStatus}</Text>
+        </View>
+      )}
+
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        {/* Order header */}
+        <View style={styles.section}>
+          <View style={styles.orderHeaderRow}>
+            <Text style={styles.orderTitle}>Order #{order.id}</Text>
+            <Text style={styles.orderAmount}>₹{parseFloat(order.total_price || 0).toFixed(2)}</Text>
+          </View>
+          <View style={styles.statusBadge}>
+            <Text style={styles.statusBadgeText}>{order.order_status}</Text>
+          </View>
+          {isCOD && (
+            <View style={styles.codTag}>
+              <Text style={styles.codTagText}>💰 Cash on Delivery</Text>
+            </View>
+          )}
+        </View>
+
+        {/* GPS Tracking */}
+        {isTrackable() && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>GPS Tracking</Text>
+            <TouchableOpacity
+              style={[styles.trackBtn, tracking && styles.trackBtnStop]}
+              onPress={tracking ? stopTracking : startTracking}
+            >
+              <Text style={styles.trackBtnText}>
+                {tracking ? '⏹ Stop Tracking' : '▶ Start Tracking'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Customer */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Customer</Text>
+          <Text style={styles.fieldLabel}>Name</Text>
+          <Text style={styles.fieldValue}>{order.customer?.name || '—'}</Text>
+          <Text style={styles.fieldLabel}>Phone</Text>
+          <Text style={styles.fieldValue}>{order.customer?.phone_number || '—'}</Text>
+        </View>
+
+        {/* Delivery Address */}
+        {order.shipping_address && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Delivery Address</Text>
+            <Text style={styles.fieldValue}>
+              {[
+                order.shipping_address.flat_no,
+                order.shipping_address.landmark,
+                order.shipping_address.city,
+                order.shipping_address.state,
+                order.shipping_address.zip_code,
+              ].filter(Boolean).join(', ')}
+            </Text>
+          </View>
+        )}
+
+        {/* Items */}
+        {order.order_items?.length > 0 && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Items</Text>
+            {order.order_items.map((item, i) => (
+              <View key={i} style={styles.itemRow}>
+                <Text style={styles.itemName} numberOfLines={2}>{item.name}</Text>
+                <Text style={styles.itemQty}>×{item.quantity}</Text>
+                <Text style={styles.itemPrice}>₹{(parseFloat(item.price || 0) * item.quantity).toFixed(2)}</Text>
+              </View>
+            ))}
+            <View style={styles.totalRow}>
+              <Text style={styles.totalLabel}>Total</Text>
+              <Text style={styles.totalValue}>₹{parseFloat(order.total_price || 0).toFixed(2)}</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Payment Collection (COD only) */}
+        {isCOD && isTrackable() && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Payment Collection</Text>
+            <View style={styles.payMethods}>
+              {['cash', 'upi'].map(m => (
+                <TouchableOpacity
+                  key={m}
+                  style={[styles.payMethodBtn, payMethod === m && styles.payMethodBtnActive]}
+                  onPress={() => setPayMethod(m)}
+                >
+                  <Text style={[styles.payMethodText, payMethod === m && styles.payMethodTextActive]}>
+                    {m === 'cash' ? '💵 Cash' : '📱 UPI'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {payMethod === 'cash' && (
+              <>
+                <Text style={styles.fieldLabel}>Amount Received</Text>
+                <TextInput
+                  style={styles.input}
+                  value={cashAmount}
+                  onChangeText={setCashAmount}
+                  keyboardType="numeric"
+                  placeholder="Amount"
+                />
+              </>
+            )}
+            <Text style={styles.fieldLabel}>Received By</Text>
+            <TextInput
+              style={styles.input}
+              value={receiverName}
+              onChangeText={setReceiverName}
+              placeholder="Receiver name"
+            />
+            <TouchableOpacity
+              style={[styles.saveBtn, savingPayment && styles.saveBtnDisabled]}
+              onPress={handleSavePayment}
+              disabled={savingPayment}
+            >
+              {savingPayment
+                ? <ActivityIndicator color="#111" />
+                : <Text style={styles.saveBtnText}>Save Payment</Text>
+              }
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Actions */}
+        {isTrackable() && (
+          <View style={[styles.section, styles.actionsRow]}>
+            <TouchableOpacity
+              style={styles.deliveredBtn}
+              onPress={() => setShowDeliveredModal(true)}
+            >
+              <Text style={styles.deliveredBtnText}>✅ Mark Delivered</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.cancelBtn}
+              onPress={() => setShowCancelModal(true)}
+            >
+              <Text style={styles.cancelBtnText}>✖ Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View style={{ height: 40 }} />
+      </ScrollView>
+
+      {/* Mark Delivered Modal */}
+      <Modal visible={showDeliveredModal} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modal}>
+            <Text style={styles.modalTitle}>Mark as Delivered</Text>
+
+            <TouchableOpacity style={styles.cameraBtn} onPress={pickImage}>
+              <Text style={styles.cameraBtnText}>📷 Take Delivery Photo</Text>
+            </TouchableOpacity>
+            {proofImage && (
+              <Image source={{ uri: proofImage.uri }} style={styles.proofImage} />
+            )}
+
+            <Text style={styles.fieldLabel}>Delivery Notes (optional)</Text>
+            <TextInput
+              style={[styles.input, styles.textarea]}
+              value={deliveryNotes}
+              onChangeText={setDeliveryNotes}
+              placeholder="Any notes..."
+              multiline
+              numberOfLines={3}
+            />
+
+            <TouchableOpacity
+              style={[styles.deliveredBtn, submitting && { opacity: 0.6 }]}
+              onPress={handleMarkDelivered}
+              disabled={submitting}
+            >
+              {submitting
+                ? <ActivityIndicator color="#111" />
+                : <Text style={styles.deliveredBtnText}>Confirm Delivered</Text>
+              }
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.closeModalBtn} onPress={() => setShowDeliveredModal(false)}>
+              <Text style={styles.closeModalText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Cancel Order Modal */}
+      <Modal visible={showCancelModal} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modal}>
+            <Text style={styles.modalTitle}>Cancel Order</Text>
+            <Text style={styles.fieldLabel}>Reason *</Text>
+            <TextInput
+              style={[styles.input, styles.textarea]}
+              value={cancelReason}
+              onChangeText={setCancelReason}
+              placeholder="Why cancelling this order?"
+              multiline
+              numberOfLines={3}
+            />
+            <TouchableOpacity
+              style={[styles.cancelBtn, { paddingVertical: 14 }, submitting && { opacity: 0.6 }]}
+              onPress={handleCancel}
+              disabled={submitting}
+            >
+              {submitting
+                ? <ActivityIndicator color="#fff" />
+                : <Text style={[styles.cancelBtnText, { color: '#fff' }]}>Confirm Cancel</Text>
+              }
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.closeModalBtn} onPress={() => setShowCancelModal(false)}>
+              <Text style={styles.closeModalText}>Go Back</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#f5f5f5' },
+  centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  trackBar: {
+    backgroundColor: '#0c831f',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  trackDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#4ade80',
+  },
+  trackText: { color: '#fff', fontSize: 12, fontWeight: '600', flex: 1 },
+  scroll: { flex: 1 },
+  scrollContent: { padding: 16, gap: 12 },
+  section: {
+    backgroundColor: '#fff',
+    borderRadius: 14,
+    padding: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  orderHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  orderTitle: { fontSize: 18, fontWeight: '800', color: '#111' },
+  orderAmount: { fontSize: 20, fontWeight: '900', color: '#111' },
+  statusBadge: { backgroundColor: '#fef3c7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 8, alignSelf: 'flex-start' },
+  statusBadgeText: { fontSize: 12, fontWeight: '700', color: '#92400e' },
+  codTag: { backgroundColor: '#fef9e7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 6, alignSelf: 'flex-start' },
+  codTagText: { fontSize: 12, fontWeight: '600', color: '#b45309' },
+  sectionTitle: { fontSize: 13, fontWeight: '700', color: '#888', textTransform: 'uppercase', marginBottom: 10, letterSpacing: 0.5 },
+  trackBtn: {
+    backgroundColor: '#0c831f',
+    borderRadius: 12,
+    padding: 14,
+    alignItems: 'center',
+  },
+  trackBtnStop: { backgroundColor: '#dc2626' },
+  trackBtnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
+  fieldLabel: { fontSize: 11, color: '#999', fontWeight: '600', marginTop: 8, marginBottom: 2 },
+  fieldValue: { fontSize: 15, color: '#111', fontWeight: '500' },
+  itemRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, borderBottomWidth: 1, borderColor: '#f0f0f0' },
+  itemName: { flex: 1, fontSize: 13, color: '#333' },
+  itemQty: { fontSize: 13, color: '#666', marginHorizontal: 10 },
+  itemPrice: { fontSize: 13, fontWeight: '700', color: '#111' },
+  totalRow: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 10, marginTop: 4 },
+  totalLabel: { fontSize: 14, fontWeight: '800', color: '#111' },
+  totalValue: { fontSize: 16, fontWeight: '900', color: '#111' },
+  payMethods: { flexDirection: 'row', gap: 10, marginBottom: 10 },
+  payMethodBtn: { flex: 1, borderWidth: 2, borderColor: '#e0e0e0', borderRadius: 10, padding: 12, alignItems: 'center' },
+  payMethodBtnActive: { borderColor: '#F5B800', backgroundColor: '#fef9e7' },
+  payMethodText: { fontSize: 14, fontWeight: '600', color: '#666' },
+  payMethodTextActive: { color: '#111' },
+  input: { borderWidth: 1.5, borderColor: '#e0e0e0', borderRadius: 10, padding: 12, fontSize: 14, marginTop: 4, backgroundColor: '#fafafa' },
+  textarea: { height: 80, textAlignVertical: 'top' },
+  saveBtn: { backgroundColor: '#F5B800', borderRadius: 10, padding: 12, alignItems: 'center', marginTop: 12 },
+  saveBtnDisabled: { opacity: 0.7 },
+  saveBtnText: { fontSize: 14, fontWeight: '800', color: '#111' },
+  actionsRow: { flexDirection: 'row', gap: 12 },
+  deliveredBtn: { flex: 1, backgroundColor: '#0c831f', borderRadius: 12, padding: 14, alignItems: 'center' },
+  deliveredBtnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  cancelBtn: { flex: 1, backgroundColor: '#fee2e2', borderRadius: 12, padding: 14, alignItems: 'center' },
+  cancelBtnText: { color: '#dc2626', fontWeight: '800', fontSize: 14 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  modal: { backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, gap: 8 },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: '#111', marginBottom: 8 },
+  cameraBtn: { backgroundColor: '#f0f0f0', borderRadius: 12, padding: 14, alignItems: 'center' },
+  cameraBtnText: { fontSize: 14, fontWeight: '700', color: '#333' },
+  proofImage: { width: '100%', height: 160, borderRadius: 10, marginTop: 8, resizeMode: 'cover' },
+  closeModalBtn: { padding: 12, alignItems: 'center', marginTop: 4 },
+  closeModalText: { color: '#999', fontSize: 14 },
+});

@@ -1,0 +1,255 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  View, Text, FlatList, TouchableOpacity, StyleSheet,
+  RefreshControl, ActivityIndicator, TextInput, Alert,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getOrders } from '../api/api';
+
+const STATUS_OPTIONS = [
+  { label: 'Pending', value: 'pending' },
+  { label: 'History', value: 'history' },
+];
+
+function normalizeDate(value) {
+  if (!value) return null;
+  const cleaned = String(value).replace(/\[.*?\]$/, '');
+  const d = new Date(cleaned);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+export default function OrdersScreen({ navigation, onLogout }) {
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState('pending');
+  const [search, setSearch] = useState('');
+  const [agent, setAgent] = useState(null);
+
+  useEffect(() => {
+    AsyncStorage.getItem('delivery_agent').then(v => v && setAgent(JSON.parse(v)));
+  }, []);
+
+  const fetchOrders = useCallback(async (showLoader = true) => {
+    if (showLoader) setLoading(true);
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const params = { status: tab };
+      if (tab === 'pending') params.delivery_date = today;
+      const res = await getOrders(params);
+      setOrders(res.data?.orders ?? []);
+    } catch (err) {
+      if (err.response?.status !== 401) Alert.alert('Error', 'Failed to load orders');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [tab]);
+
+  useEffect(() => { fetchOrders(); }, [fetchOrders]);
+
+  const handleLogout = async () => {
+    Alert.alert('Logout', 'Are you sure?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Logout', style: 'destructive', onPress: async () => {
+          await AsyncStorage.multiRemove(['delivery_jwt', 'delivery_agent']);
+          onLogout();
+        }
+      }
+    ]);
+  };
+
+  const filtered = orders.filter(o => {
+    if (!search) return true;
+    const s = search.toLowerCase();
+    return (
+      String(o.id).includes(s) ||
+      o.customer?.name?.toLowerCase().includes(s) ||
+      o.customer?.phone_number?.includes(s)
+    );
+  });
+
+  const renderOrder = ({ item: o }) => (
+    <TouchableOpacity
+      style={styles.card}
+      onPress={() => tab === 'pending' && navigation.navigate('OrderDetail', { orderId: o.id })}
+      activeOpacity={tab === 'pending' ? 0.7 : 1}
+    >
+      <View style={styles.cardHeader}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.orderId}>#{o.id}</Text>
+          <Text style={styles.customerName}>{o.customer?.name || '—'}</Text>
+          <Text style={styles.phone}>{o.customer?.phone_number || ''}</Text>
+        </View>
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text style={styles.amount}>₹{parseFloat(o.total_price || 0).toFixed(2)}</Text>
+          <View style={[styles.badge, tab === 'history' && styles.badgeHistory]}>
+            <Text style={styles.badgeText}>
+              {tab === 'pending' ? 'Out for delivery' : (o.order_status || 'done').toUpperCase()}
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {o.shipping_address && (
+        <Text style={styles.address} numberOfLines={2}>
+          📍 {[o.shipping_address.flat_no, o.shipping_address.landmark, o.shipping_address.city, o.shipping_address.state].filter(Boolean).join(', ')}
+        </Text>
+      )}
+
+      <View style={styles.cardFooter}>
+        <Text style={styles.meta}>
+          {tab === 'pending' ? 'Ordered: ' : 'Delivered: '}
+          {normalizeDate(tab === 'pending' ? o.created_at : o.order_fulfilled_date)
+            ?.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) ?? '—'}
+        </Text>
+        <Text style={[styles.payMode, o.payment_mode === 'cash_on_delivery' && styles.codBadge]}>
+          {o.payment_mode === 'cash_on_delivery' ? 'COD' : 'Paid'}
+        </Text>
+      </View>
+    </TouchableOpacity>
+  );
+
+  return (
+    <View style={styles.root}>
+      {/* Header */}
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.brand}>Sriram<Text style={styles.green}>mart</Text></Text>
+          <Text style={styles.agentName}>{agent?.name || 'Delivery Agent'}</Text>
+        </View>
+        <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn}>
+          <Text style={styles.logoutText}>Logout</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Tabs */}
+      <View style={styles.tabs}>
+        {STATUS_OPTIONS.map(opt => (
+          <TouchableOpacity
+            key={opt.value}
+            style={[styles.tab, tab === opt.value && styles.tabActive]}
+            onPress={() => setTab(opt.value)}
+          >
+            <Text style={[styles.tabText, tab === opt.value && styles.tabTextActive]}>
+              {opt.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {/* Search */}
+      <View style={styles.searchRow}>
+        <TextInput
+          style={styles.search}
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search by name, phone, order #"
+          clearButtonMode="always"
+        />
+      </View>
+
+      {loading
+        ? <ActivityIndicator size="large" color="#F5B800" style={{ marginTop: 60 }} />
+        : (
+          <FlatList
+            data={filtered}
+            keyExtractor={item => String(item.id)}
+            renderItem={renderOrder}
+            contentContainerStyle={styles.list}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => { setRefreshing(true); fetchOrders(false); }}
+                colors={['#F5B800']}
+              />
+            }
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <Text style={styles.emptyIcon}>📦</Text>
+                <Text style={styles.emptyText}>
+                  {tab === 'pending' ? 'No pending deliveries' : 'No delivery history'}
+                </Text>
+              </View>
+            }
+          />
+        )
+      }
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#f5f5f5' },
+  header: {
+    backgroundColor: '#F5B800',
+    paddingTop: 52,
+    paddingBottom: 16,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  brand: { fontSize: 22, fontWeight: '900', color: '#111' },
+  green: { color: '#1a5c2e' },
+  agentName: { fontSize: 12, color: '#333', marginTop: 2 },
+  logoutBtn: {
+    backgroundColor: 'rgba(0,0,0,0.12)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+  },
+  logoutText: { fontSize: 13, fontWeight: '700', color: '#111' },
+  tabs: {
+    flexDirection: 'row',
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderColor: '#eee',
+  },
+  tab: { flex: 1, paddingVertical: 14, alignItems: 'center' },
+  tabActive: { borderBottomWidth: 3, borderColor: '#F5B800' },
+  tabText: { fontSize: 14, fontWeight: '600', color: '#999' },
+  tabTextActive: { color: '#111' },
+  searchRow: { backgroundColor: '#fff', paddingHorizontal: 16, paddingVertical: 10 },
+  search: {
+    backgroundColor: '#f5f5f5',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  list: { padding: 12, gap: 10 },
+  card: {
+    backgroundColor: '#fff',
+    borderRadius: 14,
+    padding: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  cardHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 },
+  orderId: { fontSize: 11, color: '#999' },
+  customerName: { fontSize: 15, fontWeight: '700', color: '#111', marginTop: 2 },
+  phone: { fontSize: 12, color: '#555', marginTop: 2 },
+  amount: { fontSize: 17, fontWeight: '800', color: '#111' },
+  badge: {
+    backgroundColor: '#fff3cd',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginTop: 6,
+  },
+  badgeHistory: { backgroundColor: '#d4edda' },
+  badgeText: { fontSize: 10, fontWeight: '700', color: '#555' },
+  address: { fontSize: 12, color: '#666', marginBottom: 8 },
+  cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  meta: { fontSize: 11, color: '#999' },
+  payMode: { fontSize: 11, fontWeight: '700', color: '#1a5c2e', backgroundColor: '#e8f5e9', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
+  codBadge: { color: '#b45309', backgroundColor: '#fef3c7' },
+  empty: { alignItems: 'center', marginTop: 80 },
+  emptyIcon: { fontSize: 48 },
+  emptyText: { fontSize: 16, color: '#999', marginTop: 12 },
+});

@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "Delivery Agent",
+    "slug": "delivery-agent-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#F5B800"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#F5B800"
+      },
+      "package": "com.dukaansarthi.delivery",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "CAMERA",
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "com.dukaansarthi.delivery",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Location is used to share your position with the customer during delivery.",
+        "NSLocationAlwaysUsageDescription": "Location is used to track your delivery route.",
+        "NSCameraUsageDescription": "Camera is used to take delivery proof photos.",
+        "NSPhotoLibraryUsageDescription": "Photo library access for delivery proof."
+      }
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow Delivery Agent to access your location to share with customers during delivery."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Delivery Agent to access camera for delivery proof photos."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {}
+    }
+  }
+}
