@@ -25,7 +25,10 @@ export default function LoginScreen({ onLogin }) {
       await AsyncStorage.setItem('delivery_agent', JSON.stringify({ id, name, username: username.trim() }));
       onLogin({ id, name, username: username.trim() });
     } catch (err) {
-      const msg = err.response?.data?.message || 'Login failed. Check credentials.';
+      const status = err.response?.status;
+      const serverMsg = err.response?.data?.message;
+      const networkMsg = err.message;
+      const msg = serverMsg || (status ? `HTTP ${status}` : `Network: ${networkMsg}`);
       Alert.alert('Login Failed', msg);
     } finally {
       setLoading(false);
