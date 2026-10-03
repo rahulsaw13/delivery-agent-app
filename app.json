@@ -49,7 +49,10 @@
       ]
     ],
     "extra": {
-      "eas": {}
-    }
+      "eas": {
+        "projectId": "1fb05994-02b7-4dcb-a283-7078db75e9f7"
+      }
+    },
+    "owner": "rahulsaw"
   }
 }
