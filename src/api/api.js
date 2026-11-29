@@ -3,48 +3,83 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const BASE_URL = 'https://srirammart-dev.dukaansarthi.com/api/v1/ecommerce';
 
-const client = axios.create({ baseURL: BASE_URL, timeout: 15000 });
-
 let _signOutHandler = null;
 export const setSignOutHandler = (fn) => { _signOutHandler = fn; };
 
-client.interceptors.request.use(async (config) => {
-  const token = await AsyncStorage.getItem('delivery_jwt');
-  if (token) config.headers['Authorization'] = token;
-  return config;
-});
+function createClient() {
+  const c = axios.create({
+    baseURL: BASE_URL,
+    timeout: 8000,
+  });
 
-client.interceptors.response.use(
-  (res) => res,
-  async (err) => {
-    if (err.response?.status === 401) {
-      await AsyncStorage.multiRemove(['delivery_jwt', 'delivery_agent']);
-      if (_signOutHandler) _signOutHandler();
+  c.interceptors.request.use(async (config) => {
+    const token = await AsyncStorage.getItem('delivery_jwt');
+    if (token) config.headers['Authorization'] = token;
+    return config;
+  });
+
+  c.interceptors.response.use(
+    (res) => res,
+    async (err) => {
+      if (err.response?.status === 401) {
+        await AsyncStorage.multiRemove(['delivery_jwt', 'delivery_agent']);
+        if (_signOutHandler) _signOutHandler();
+      }
+      return Promise.reject(err);
     }
-    return Promise.reject(err);
-  }
-);
+  );
 
-export const login = (username, password) =>
-  client.post('/delivery_agent/login', { username, password });
+  return c;
+}
+
+let client = createClient();
+
+export const resetClient = () => { client = createClient(); };
+
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Retry once on ERR_NETWORK (stale keep-alive connection reset by server)
+async function withRetry(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err.code === 'ERR_NETWORK' || err.code === 'ECONNRESET') {
+      await delay(600);
+      resetClient();
+      return await fn();
+    }
+    throw err;
+  }
+}
+
+export const login = async (username, password) => {
+  resetClient();
+  return withRetry(() => client.post('/delivery_agent/login', { username, password }));
+};
 
 export const getOrders = (params) =>
-  client.get('/delivery_agent/orders', { params });
+  withRetry(() => client.get('/delivery_agent/orders', { params }));
 
 export const getOrderDetail = (orderId) =>
-  client.get(`/delivery_agent/orders/${orderId}`);
+  withRetry(() => client.get(`/delivery_agent/orders/${orderId}`));
 
 export const markDelivered = (orderId, data) =>
-  client.patch(`/delivery_agent/orders/${orderId}/mark_delivered`, data);
+  withRetry(() => client.patch(`/delivery_agent/orders/${orderId}/mark_delivered`, data));
 
 export const cancelOrder = (orderId, data) =>
-  client.patch(`/delivery_agent/orders/${orderId}/cancel_order`, data);
+  withRetry(() => client.patch(`/delivery_agent/orders/${orderId}/cancel_order`, data));
 
 export const setPaymentMethod = (orderId, data) =>
-  client.patch(`/delivery_agent/orders/${orderId}/set_payment_method`, data);
+  withRetry(() => client.patch(`/delivery_agent/orders/${orderId}/set_payment_method`, data));
 
 export const recordCashPayment = (orderId, data) =>
-  client.patch(`/delivery_agent/orders/${orderId}/record_cash_payment`, data);
+  withRetry(() => client.patch(`/delivery_agent/orders/${orderId}/record_cash_payment`, data));
 
 export const updateLocation = (data) =>
-  client.post('/delivery_agent/update_location', data);
+  withRetry(() => client.post('/delivery_agent/update_location', data));
+
+export const getProfile = () =>
+  withRetry(() => client.get('/delivery_agent/profile'));
+
+export const saveFcmToken = (userId, token) =>
+  withRetry(() => client.post('/fcm/register', { user_id: userId, token }));

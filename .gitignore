@@ -10,3 +10,17 @@ npm-debug.*
 *.orig.*
 web-build/
 .env
+
+# Android build outputs
+android/app/build/
+android/.gradle/
+android/build/
+*.apk
+*.aab
+
+# Logs
+*.log
+android/app/src/main/assets/
+
+# Metro
+.metro-health-check*

@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  RefreshControl, ActivityIndicator, TextInput, Alert,
+  RefreshControl, ActivityIndicator, TextInput, Alert, AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getOrders } from '../api/api';
+import { getOrders, getProfile, resetClient } from '../api/api';
 
 const STATUS_OPTIONS = [
   { label: 'Pending', value: 'pending' },
@@ -30,12 +30,30 @@ export default function OrdersScreen({ navigation, onLogout }) {
     AsyncStorage.getItem('delivery_agent').then(v => v && setAgent(JSON.parse(v)));
   }, []);
 
+  const appStateRef = useRef(AppState.currentState);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', async (nextState) => {
+      if (appStateRef.current.match(/inactive|background/) && nextState === 'active') {
+        try {
+          const res = await getProfile();
+          const fresh = res.data;
+          const stored = await AsyncStorage.getItem('delivery_agent');
+          const parsed = stored ? JSON.parse(stored) : {};
+          const updated = { ...parsed, name: fresh.name, username: fresh.username };
+          await AsyncStorage.setItem('delivery_agent', JSON.stringify(updated));
+          setAgent(updated);
+        } catch (_) {}
+      }
+      appStateRef.current = nextState;
+    });
+    return () => sub.remove();
+  }, []);
+
   const fetchOrders = useCallback(async (showLoader = true) => {
     if (showLoader) setLoading(true);
     try {
       const today = new Date().toISOString().split('T')[0];
       const params = { status: tab };
-      if (tab === 'pending') params.delivery_date = today;
       const res = await getOrders(params);
       setOrders(res.data?.orders ?? []);
     } catch (err) {
@@ -54,6 +72,7 @@ export default function OrdersScreen({ navigation, onLogout }) {
       {
         text: 'Logout', style: 'destructive', onPress: async () => {
           await AsyncStorage.multiRemove(['delivery_jwt', 'delivery_agent']);
+          resetClient();
           onLogout();
         }
       }

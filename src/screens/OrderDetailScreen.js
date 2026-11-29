@@ -61,7 +61,7 @@ export default function OrderDetailScreen({ route, navigation }) {
 
   const isTrackable = () => {
     const s = order?.order_status?.toLowerCase();
-    return s === 'shipped' || s === 'out for delivery';
+    return s === 'shipped' || s === 'out for delivery' || s === 'in progress';
   };
 
   const startTracking = async () => {

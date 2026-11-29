@@ -46,6 +46,14 @@
         {
           "cameraPermission": "Allow Delivery Agent to access camera for delivery proof photos."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#F5B800",
+          "sounds": []
+        }
       ]
     ],
     "extra": {

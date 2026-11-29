@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "154726996818",
+    "project_id": "dukaansarthi-app",
+    "storage_bucket": "dukaansarthi-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:154726996818:android:9de61bfd95fd773b84388b",
+        "android_client_info": {
+          "package_name": "com.app.sriram_mart"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBZzHYSn-w3U7fvdZ8-aLWeYyp2CT7XZaM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:154726996818:android:522357f0dd3a046e84388b",
+        "android_client_info": {
+          "package_name": "com.dukaansarthi.delivery"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBZzHYSn-w3U7fvdZ8-aLWeYyp2CT7XZaM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
