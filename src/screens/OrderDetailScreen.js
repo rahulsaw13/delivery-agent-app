@@ -3,6 +3,7 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   Alert, ActivityIndicator, TextInput, Modal, Image, Linking,
 } from 'react-native';
+import QRCode from 'react-native-qrcode-svg';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { getOrderDetail, markDelivered, cancelOrder, setPaymentMethod, recordCashPayment, updateLocation } from '../api/api';
@@ -142,6 +143,18 @@ export default function OrderDetailScreen({ route, navigation }) {
   };
 
   const handleMarkDelivered = async () => {
+    if (isCOD) {
+      const received = parseFloat(cashAmount) || 0;
+      const total = parseFloat(order?.total_price || 0);
+      if (received < total) {
+        Alert.alert(
+          'Insufficient Cash',
+          `Order total is ₹${total.toFixed(2)} but cash received is ₹${received.toFixed(2)}. Please collect the full amount before marking as delivered.`,
+          [{ text: 'OK' }]
+        );
+        return;
+      }
+    }
     setSubmitting(true);
     stopTracking();
     try {
@@ -252,6 +265,34 @@ export default function OrderDetailScreen({ route, navigation }) {
                 order.shipping_address.zip_code,
               ].filter(Boolean).join(', ')}
             </Text>
+
+            {/* Static map pin preview */}
+            {order.shipping_address.latitude && order.shipping_address.longitude && (() => {
+              const lat = order.shipping_address.latitude;
+              const lng = order.shipping_address.longitude;
+              const mapUrl = `https://staticmap.openstreetmap.de/staticmap.php?center=${lat},${lng}&zoom=15&size=400x180&markers=${lat},${lng},red-pushpin`;
+              return (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => {
+                    const destination = `${lat},${lng}`;
+                    const url = `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
+                    Linking.openURL(url).catch(() => Alert.alert('Error', 'Could not open Maps'));
+                  }}
+                >
+                  <Image
+                    source={{ uri: mapUrl }}
+                    style={styles.mapPreview}
+                    resizeMode="cover"
+                  />
+                  <View style={styles.mapOverlay}>
+                    <Text style={styles.mapOverlayText}>📍 {parseFloat(lat).toFixed(5)}, {parseFloat(lng).toFixed(5)}</Text>
+                    <Text style={styles.mapOverlayHint}>Tap map to navigate</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })()}
+
             <TouchableOpacity
               style={styles.navigateBtn}
               onPress={() => {
@@ -262,11 +303,16 @@ export default function OrderDetailScreen({ route, navigation }) {
                   order.shipping_address.state,
                   order.shipping_address.zip_code,
                 ].filter(Boolean).join(', ');
-                const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(addr)}&travelmode=driving`;
+                const lat = order.shipping_address.latitude;
+                const lng = order.shipping_address.longitude;
+                const destination = (lat && lng)
+                  ? `${lat},${lng}`
+                  : encodeURIComponent(addr);
+                const url = `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
                 Linking.openURL(url).catch(() => Alert.alert('Error', 'Could not open Maps'));
               }}
             >
-              <Text style={styles.navigateBtnText}>🗺️ Navigate</Text>
+              <Text style={styles.navigateBtnText}>🗺️ Navigate to Customer</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -318,6 +364,23 @@ export default function OrderDetailScreen({ route, navigation }) {
                 />
               </>
             )}
+            {payMethod === 'upi' && (() => {
+              const upiId = 'merchant@upi';
+              const merchantName = 'Srirammart';
+              const amount = parseFloat(order?.total_price || 0).toFixed(2);
+              const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(merchantName)}&am=${amount}&cu=INR`;
+              return (
+                <View style={styles.upiQrContainer}>
+                  <Text style={styles.upiQrTitle}>Show QR to Customer</Text>
+                  <Text style={styles.upiQrAmount}>₹{amount}</Text>
+                  <View style={styles.upiQrBox}>
+                    <QRCode value={upiUrl} size={180} />
+                  </View>
+                  <Text style={styles.upiQrId}>{upiId}</Text>
+                  <Text style={styles.upiQrHint}>Customer scans with any UPI app</Text>
+                </View>
+              );
+            })()}
             <Text style={styles.fieldLabel}>Received By</Text>
             <TextInput
               style={styles.input}
@@ -493,6 +556,12 @@ const styles = StyleSheet.create({
   payMethodBtnActive: { borderColor: '#F5B800', backgroundColor: '#fef9e7' },
   payMethodText: { fontSize: 14, fontWeight: '600', color: '#666' },
   payMethodTextActive: { color: '#111' },
+  upiQrContainer: { alignItems: 'center', paddingVertical: 12 },
+  upiQrTitle: { fontSize: 13, fontWeight: '700', color: '#555', marginBottom: 4 },
+  upiQrAmount: { fontSize: 28, fontWeight: '900', color: '#111', marginBottom: 12 },
+  upiQrBox: { padding: 12, backgroundColor: '#fff', borderRadius: 12, borderWidth: 1, borderColor: '#e0e0e0' },
+  upiQrId: { marginTop: 10, fontSize: 13, fontWeight: '700', color: '#333' },
+  upiQrHint: { fontSize: 11, color: '#999', marginTop: 4 },
   input: { borderWidth: 1.5, borderColor: '#e0e0e0', borderRadius: 10, padding: 12, fontSize: 14, marginTop: 4, backgroundColor: '#fafafa' },
   textarea: { height: 80, textAlignVertical: 'top' },
   saveBtn: { backgroundColor: '#F5B800', borderRadius: 10, padding: 12, alignItems: 'center', marginTop: 12 },
@@ -519,4 +588,24 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   navigateBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  mapPreview: {
+    width: '100%',
+    height: 160,
+    borderRadius: 10,
+    marginTop: 10,
+    backgroundColor: '#e8e8e8',
+  },
+  mapOverlay: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderBottomLeftRadius: 10,
+    borderBottomRightRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  mapOverlayText: { color: '#fff', fontSize: 11, fontWeight: '600' },
+  mapOverlayHint: { color: 'rgba(255,255,255,0.7)', fontSize: 10, marginTop: 1 },
 });

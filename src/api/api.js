@@ -6,15 +6,17 @@ export const BASE_URL = 'https://srirammart-dev.dukaansarthi.com/api/v1/ecommerc
 let _signOutHandler = null;
 export const setSignOutHandler = (fn) => { _signOutHandler = fn; };
 
-function createClient() {
+function createClient(timeout = 20000) {
   const c = axios.create({
     baseURL: BASE_URL,
-    timeout: 8000,
+    timeout,
   });
 
   c.interceptors.request.use(async (config) => {
-    const token = await AsyncStorage.getItem('delivery_jwt');
-    if (token) config.headers['Authorization'] = token;
+    if (!config._skipAuth) {
+      const token = await AsyncStorage.getItem('delivery_jwt');
+      if (token) config.headers['Authorization'] = token;
+    }
     return config;
   });
 
@@ -34,7 +36,7 @@ function createClient() {
 
 let client = createClient();
 
-export const resetClient = () => { client = createClient(); };
+export const resetClient = (timeout) => { client = createClient(timeout); };
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -53,8 +55,8 @@ async function withRetry(fn) {
 }
 
 export const login = async (username, password) => {
-  resetClient();
-  return withRetry(() => client.post('/delivery_agent/login', { username, password }));
+  resetClient(30000); // 30s — BCrypt + mobile TLS handshake can be slow
+  return client.post('/delivery_agent/login', { username, password }, { _skipAuth: true });
 };
 
 export const getOrders = (params) =>
