@@ -27,8 +27,8 @@ export default function LoginScreen({ onLogin }) {
     } catch (err) {
       const status = err.response?.status;
       const serverMsg = err.response?.data?.message;
-      const networkMsg = err.message;
-      const msg = serverMsg || (status ? `HTTP ${status}` : `Network: ${networkMsg}`);
+      const code = err.code || '';
+      const msg = serverMsg || (status ? `HTTP ${status}` : `Network: ${err.message}${code ? ` [${code}]` : ''}`);
       Alert.alert('Login Failed', msg);
     } finally {
       setLoading(false);

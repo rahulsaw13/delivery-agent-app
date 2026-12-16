@@ -3,10 +3,10 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   Alert, ActivityIndicator, TextInput, Modal, Image, Linking,
 } from 'react-native';
-import QRCode from 'react-native-qrcode-svg';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
-import { getOrderDetail, markDelivered, cancelOrder, setPaymentMethod, recordCashPayment, updateLocation } from '../api/api';
+import { getOrderDetail, markDelivered, cancelOrder, setPaymentMethod, recordCashPayment, updateLocation, createRazorpayOrder } from '../api/api';
+import RazorpayCheckout from 'react-native-razorpay';
 
 function normalizeDate(value) {
   if (!value) return null;
@@ -29,6 +29,9 @@ export default function OrderDetailScreen({ route, navigation }) {
   const [cashAmount, setCashAmount] = useState('');
   const [receiverName, setReceiverName] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentSaved, setPaymentSaved] = useState(false);
+  const [upiPaid, setUpiPaid] = useState(false);
+  const [upiLoading, setUpiLoading] = useState(false);
 
   // Action modals
   const [showDeliveredModal, setShowDeliveredModal] = useState(false);
@@ -49,9 +52,7 @@ export default function OrderDetailScreen({ route, navigation }) {
       const res = await getOrderDetail(orderId);
       const o = res.data?.data || res.data;
       setOrder(o);
-      if (o.payment_mode === 'cash_on_delivery') {
-        setCashAmount(String(parseFloat(o.total_price || 0).toFixed(2)));
-      }
+      // Don't pre-fill cash amount — agent must enter manually to confirm collection
     } catch (err) {
       Alert.alert('Error', 'Failed to load order');
       navigation.goBack();
@@ -122,9 +123,54 @@ export default function OrderDetailScreen({ route, navigation }) {
     }
   };
 
+  const handleUpiPayment = async () => {
+    setUpiLoading(true);
+    try {
+      const amount = parseFloat(order?.total_price || 0);
+      const res = await createRazorpayOrder(amount);
+      const { razorpay_key_id, razorpay_order, name } = res.data;
+      const options = {
+        description: `Order #${order.id}`,
+        currency: 'INR',
+        key: razorpay_key_id,
+        amount: razorpay_order.amount,
+        order_id: razorpay_order.id,
+        name: name || 'SriramMart',
+        prefill: { contact: order.customer?.phone_number || '' },
+        theme: { color: '#F5B800' },
+      };
+      await RazorpayCheckout.open(options);
+      // Payment success — auto-record payment method in backend
+      setUpiPaid(true);
+      try {
+        await setPaymentMethod(orderId, { payment_method: 'upi' });
+        setPaymentSaved(true);
+      } catch (_) {}
+      Alert.alert('Payment Received', 'UPI payment completed successfully.');
+    } catch (err) {
+      if (err.code !== 2) { // code 2 = user cancelled
+        const msg = err.response?.data?.message || err.description || err.message || 'Payment could not be completed.';
+        Alert.alert('Payment Failed', msg);
+      }
+    } finally {
+      setUpiLoading(false);
+    }
+  };
+
   const handleSavePayment = async () => {
     if (!payMethod) { Alert.alert('Error', 'Select payment method'); return; }
-    if (!receiverName.trim()) { Alert.alert('Error', 'Enter receiver name'); return; }
+    if (payMethod === 'cash') {
+      if (!receiverName.trim()) { Alert.alert('Error', 'Enter receiver name'); return; }
+      const received = parseFloat(cashAmount) || 0;
+      const total = parseFloat(order?.total_price || 0);
+      if (received < total) {
+        Alert.alert(
+          'Insufficient Cash',
+          `Order total is ₹${total.toFixed(2)}. Enter the full amount received (₹${total.toFixed(2)}).`
+        );
+        return;
+      }
+    }
     setSavingPayment(true);
     try {
       await setPaymentMethod(orderId, { payment_method: payMethod });
@@ -134,6 +180,7 @@ export default function OrderDetailScreen({ route, navigation }) {
           receiver_name: receiverName.trim(),
         });
       }
+      setPaymentSaved(true);
       Alert.alert('Saved', 'Payment recorded.');
     } catch (err) {
       Alert.alert('Error', err.response?.data?.message || 'Failed to save payment');
@@ -144,14 +191,24 @@ export default function OrderDetailScreen({ route, navigation }) {
 
   const handleMarkDelivered = async () => {
     if (isCOD) {
-      const received = parseFloat(cashAmount) || 0;
-      const total = parseFloat(order?.total_price || 0);
-      if (received < total) {
-        Alert.alert(
-          'Insufficient Cash',
-          `Order total is ₹${total.toFixed(2)} but cash received is ₹${received.toFixed(2)}. Please collect the full amount before marking as delivered.`,
-          [{ text: 'OK' }]
-        );
+      if (!payMethod) {
+        Alert.alert('Select Payment', 'Select Cash or UPI before marking as delivered.');
+        return;
+      }
+      if (payMethod === 'cash') {
+        const received = parseFloat(cashAmount) || 0;
+        const total = parseFloat(order?.total_price || 0);
+        if (received < total) {
+          Alert.alert(
+            'Insufficient Cash',
+            `Order total is ₹${total.toFixed(2)} but cash received is ₹${received.toFixed(2)}. Collect full amount first.`,
+            [{ text: 'OK' }]
+          );
+          return;
+        }
+      }
+      if (payMethod === 'upi' && !upiPaid) {
+        Alert.alert('UPI Payment Pending', 'Complete UPI payment before marking as delivered.');
         return;
       }
     }
@@ -199,7 +256,9 @@ export default function OrderDetailScreen({ route, navigation }) {
 
   if (!order) return null;
 
-  const isCOD = order.payment_mode === 'cash_on_delivery';
+  const isCOD = ['cash_on_delivery', 'cod', 'cash on delivery'].includes(
+    (order.payment_mode || '').toLowerCase().trim()
+  );
 
   return (
     <View style={styles.root}>
@@ -256,10 +315,20 @@ export default function OrderDetailScreen({ route, navigation }) {
         {order.shipping_address && (
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Delivery Address</Text>
-            <Text style={styles.fieldValue}>
+            {order.shipping_address.flat_no ? (
+              <Text style={styles.fieldValue}>
+                {order.shipping_address.flat_no}
+                {order.shipping_address.floor ? `, ${order.shipping_address.floor} Floor` : ''}
+              </Text>
+            ) : null}
+            {order.shipping_address.area ? (
+              <Text style={styles.addressLine}>{order.shipping_address.area}</Text>
+            ) : null}
+            {order.shipping_address.landmark ? (
+              <Text style={styles.addressLine}>Near: {order.shipping_address.landmark}</Text>
+            ) : null}
+            <Text style={styles.addressLine}>
               {[
-                order.shipping_address.flat_no,
-                order.shipping_address.landmark,
                 order.shipping_address.city,
                 order.shipping_address.state,
                 order.shipping_address.zip_code,
@@ -298,6 +367,8 @@ export default function OrderDetailScreen({ route, navigation }) {
               onPress={() => {
                 const addr = [
                   order.shipping_address.flat_no,
+                  order.shipping_address.floor ? order.shipping_address.floor + ' Floor' : null,
+                  order.shipping_address.area,
                   order.shipping_address.landmark,
                   order.shipping_address.city,
                   order.shipping_address.state,
@@ -364,40 +435,55 @@ export default function OrderDetailScreen({ route, navigation }) {
                 />
               </>
             )}
-            {payMethod === 'upi' && (() => {
-              const upiId = 'merchant@upi';
-              const merchantName = 'Srirammart';
-              const amount = parseFloat(order?.total_price || 0).toFixed(2);
-              const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(merchantName)}&am=${amount}&cu=INR`;
-              return (
-                <View style={styles.upiQrContainer}>
-                  <Text style={styles.upiQrTitle}>Show QR to Customer</Text>
-                  <Text style={styles.upiQrAmount}>₹{amount}</Text>
-                  <View style={styles.upiQrBox}>
-                    <QRCode value={upiUrl} size={180} />
+            {payMethod === 'upi' && (
+              <View style={styles.upiQrContainer}>
+                <Text style={styles.upiQrAmount}>₹{parseFloat(order?.total_price || 0).toFixed(2)}</Text>
+                {upiPaid ? (
+                  <View style={styles.upiPaidBadge}>
+                    <Text style={styles.upiPaidText}>✅ UPI Payment Received</Text>
                   </View>
-                  <Text style={styles.upiQrId}>{upiId}</Text>
-                  <Text style={styles.upiQrHint}>Customer scans with any UPI app</Text>
-                </View>
-              );
-            })()}
-            <Text style={styles.fieldLabel}>Received By</Text>
-            <TextInput
-              style={styles.input}
-              value={receiverName}
-              onChangeText={setReceiverName}
-              placeholder="Receiver name"
-            />
-            <TouchableOpacity
-              style={[styles.saveBtn, savingPayment && styles.saveBtnDisabled]}
-              onPress={handleSavePayment}
-              disabled={savingPayment}
-            >
-              {savingPayment
-                ? <ActivityIndicator color="#111" />
-                : <Text style={styles.saveBtnText}>Save Payment</Text>
-              }
-            </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.upiPayBtn, upiLoading && { opacity: 0.6 }]}
+                    onPress={handleUpiPayment}
+                    disabled={upiLoading}
+                  >
+                    {upiLoading
+                      ? <ActivityIndicator color="#fff" />
+                      : <Text style={styles.upiPayBtnText}>📱 Collect UPI Payment</Text>
+                    }
+                  </TouchableOpacity>
+                )}
+                <Text style={styles.upiQrHint}>Opens Razorpay — customer pays via UPI / QR</Text>
+              </View>
+            )}
+            {payMethod === 'cash' && (
+              <>
+                <Text style={styles.fieldLabel}>Received By</Text>
+                <TextInput
+                  style={styles.input}
+                  value={receiverName}
+                  onChangeText={setReceiverName}
+                  placeholder="Receiver name"
+                />
+              </>
+            )}
+            {paymentSaved ? (
+              <View style={[styles.upiPaidBadge, { marginTop: 12 }]}>
+                <Text style={styles.upiPaidText}>✅ Payment Saved</Text>
+              </View>
+            ) : (payMethod === 'upi' && upiPaid) ? null : (
+              <TouchableOpacity
+                style={[styles.saveBtn, savingPayment && styles.saveBtnDisabled]}
+                onPress={handleSavePayment}
+                disabled={savingPayment}
+              >
+                {savingPayment
+                  ? <ActivityIndicator color="#111" />
+                  : <Text style={styles.saveBtnText}>Save Payment</Text>
+                }
+              </TouchableOpacity>
+            )}
           </View>
         )}
 
@@ -405,8 +491,9 @@ export default function OrderDetailScreen({ route, navigation }) {
         {isTrackable() && (
           <View style={[styles.section, styles.actionsRow]}>
             <TouchableOpacity
-              style={styles.deliveredBtn}
+              style={[styles.deliveredBtn, isCOD && !payMethod && styles.deliveredBtnDisabled]}
               onPress={() => setShowDeliveredModal(true)}
+              disabled={isCOD && !payMethod}
             >
               <Text style={styles.deliveredBtnText}>✅ Mark Delivered</Text>
             </TouchableOpacity>
@@ -427,37 +514,38 @@ export default function OrderDetailScreen({ route, navigation }) {
         <View style={styles.modalOverlay}>
           <View style={styles.modal}>
             <Text style={styles.modalTitle}>Mark as Delivered</Text>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <TouchableOpacity style={styles.cameraBtn} onPress={pickImage}>
+                <Text style={styles.cameraBtnText}>📷 Take Delivery Photo</Text>
+              </TouchableOpacity>
+              {proofImage && (
+                <Image source={{ uri: proofImage.uri }} style={styles.proofImage} />
+              )}
 
-            <TouchableOpacity style={styles.cameraBtn} onPress={pickImage}>
-              <Text style={styles.cameraBtnText}>📷 Take Delivery Photo</Text>
-            </TouchableOpacity>
-            {proofImage && (
-              <Image source={{ uri: proofImage.uri }} style={styles.proofImage} />
-            )}
+              <Text style={styles.fieldLabel}>Delivery Notes (optional)</Text>
+              <TextInput
+                style={[styles.input, styles.textarea]}
+                value={deliveryNotes}
+                onChangeText={setDeliveryNotes}
+                placeholder="Any notes..."
+                multiline
+                numberOfLines={3}
+              />
 
-            <Text style={styles.fieldLabel}>Delivery Notes (optional)</Text>
-            <TextInput
-              style={[styles.input, styles.textarea]}
-              value={deliveryNotes}
-              onChangeText={setDeliveryNotes}
-              placeholder="Any notes..."
-              multiline
-              numberOfLines={3}
-            />
-
-            <TouchableOpacity
-              style={[styles.deliveredBtn, submitting && { opacity: 0.6 }]}
-              onPress={handleMarkDelivered}
-              disabled={submitting}
-            >
-              {submitting
-                ? <ActivityIndicator color="#111" />
-                : <Text style={styles.deliveredBtnText}>Confirm Delivered</Text>
-              }
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.closeModalBtn} onPress={() => setShowDeliveredModal(false)}>
-              <Text style={styles.closeModalText}>Cancel</Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.deliveredBtn, { flex: 0, marginTop: 12 }, submitting && { opacity: 0.6 }]}
+                onPress={handleMarkDelivered}
+                disabled={submitting}
+              >
+                {submitting
+                  ? <ActivityIndicator color="#111" />
+                  : <Text style={styles.deliveredBtnText}>Confirm Delivered</Text>
+                }
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.closeModalBtn} onPress={() => setShowDeliveredModal(false)}>
+                <Text style={styles.closeModalText}>Cancel</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -544,6 +632,7 @@ const styles = StyleSheet.create({
   trackBtnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
   fieldLabel: { fontSize: 11, color: '#999', fontWeight: '600', marginTop: 8, marginBottom: 2 },
   fieldValue: { fontSize: 15, color: '#111', fontWeight: '500' },
+  addressLine: { fontSize: 14, color: '#444', marginTop: 2 },
   itemRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, borderBottomWidth: 1, borderColor: '#f0f0f0' },
   itemName: { flex: 1, fontSize: 13, color: '#333' },
   itemQty: { fontSize: 13, color: '#666', marginHorizontal: 10 },
@@ -557,11 +646,12 @@ const styles = StyleSheet.create({
   payMethodText: { fontSize: 14, fontWeight: '600', color: '#666' },
   payMethodTextActive: { color: '#111' },
   upiQrContainer: { alignItems: 'center', paddingVertical: 12 },
-  upiQrTitle: { fontSize: 13, fontWeight: '700', color: '#555', marginBottom: 4 },
   upiQrAmount: { fontSize: 28, fontWeight: '900', color: '#111', marginBottom: 12 },
-  upiQrBox: { padding: 12, backgroundColor: '#fff', borderRadius: 12, borderWidth: 1, borderColor: '#e0e0e0' },
-  upiQrId: { marginTop: 10, fontSize: 13, fontWeight: '700', color: '#333' },
-  upiQrHint: { fontSize: 11, color: '#999', marginTop: 4 },
+  upiPayBtn: { backgroundColor: '#5a4fcf', borderRadius: 12, paddingVertical: 14, paddingHorizontal: 28, alignItems: 'center', minWidth: 220 },
+  upiPayBtnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
+  upiPaidBadge: { backgroundColor: '#dcfce7', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 20, marginBottom: 8 },
+  upiPaidText: { color: '#166534', fontWeight: '700', fontSize: 14 },
+  upiQrHint: { fontSize: 11, color: '#999', marginTop: 8 },
   input: { borderWidth: 1.5, borderColor: '#e0e0e0', borderRadius: 10, padding: 12, fontSize: 14, marginTop: 4, backgroundColor: '#fafafa' },
   textarea: { height: 80, textAlignVertical: 'top' },
   saveBtn: { backgroundColor: '#F5B800', borderRadius: 10, padding: 12, alignItems: 'center', marginTop: 12 },
@@ -569,6 +659,7 @@ const styles = StyleSheet.create({
   saveBtnText: { fontSize: 14, fontWeight: '800', color: '#111' },
   actionsRow: { flexDirection: 'row', gap: 12 },
   deliveredBtn: { flex: 1, backgroundColor: '#0c831f', borderRadius: 12, padding: 14, alignItems: 'center' },
+  deliveredBtnDisabled: { backgroundColor: '#a0a0a0' },
   deliveredBtnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
   cancelBtn: { flex: 1, backgroundColor: '#fee2e2', borderRadius: 12, padding: 14, alignItems: 'center' },
   cancelBtnText: { color: '#dc2626', fontWeight: '800', fontSize: 14 },

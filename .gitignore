@@ -24,3 +24,7 @@ android/app/src/main/assets/
 
 # Metro
 .metro-health-check*
+
+# Signing
+android/key.properties
+android/app/keystore/

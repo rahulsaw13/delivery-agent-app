@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  RefreshControl, ActivityIndicator, TextInput, Alert, AppState,
+  RefreshControl, ActivityIndicator, TextInput, Alert, AppState, Vibration,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Notifications from 'expo-notifications';
 import { getOrders, getProfile, resetClient } from '../api/api';
 
 const STATUS_OPTIONS = [
@@ -25,6 +26,8 @@ export default function OrdersScreen({ navigation, onLogout }) {
   const [tab, setTab] = useState('pending');
   const [search, setSearch] = useState('');
   const [agent, setAgent] = useState(null);
+  const knownOrderIds = useRef(new Set());
+  const pollRef = useRef(null);
 
   useEffect(() => {
     AsyncStorage.getItem('delivery_agent').then(v => v && setAgent(JSON.parse(v)));
@@ -49,22 +52,54 @@ export default function OrdersScreen({ navigation, onLogout }) {
     return () => sub.remove();
   }, []);
 
-  const fetchOrders = useCallback(async (showLoader = true) => {
+  const alertNewOrders = useCallback(async (newOrders) => {
+    Vibration.vibrate([0, 300, 150, 300, 150, 300]);
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: '🛵 New Order!',
+        body: `${newOrders.length} new order${newOrders.length > 1 ? 's' : ''} assigned to you`,
+        sound: true,
+        priority: Notifications.AndroidNotificationPriority.MAX,
+      },
+      trigger: null,
+    });
+  }, []);
+
+  const fetchOrders = useCallback(async (showLoader = true, silent = false) => {
     if (showLoader) setLoading(true);
     try {
-      const today = new Date().toISOString().split('T')[0];
       const params = { status: tab };
       const res = await getOrders(params);
-      setOrders(res.data?.orders ?? []);
+      const fetched = res.data?.orders ?? [];
+      setOrders(fetched);
+
+      if (tab === 'pending' && !silent) {
+        const newOnes = fetched.filter(o => !knownOrderIds.current.has(o.id));
+        if (knownOrderIds.current.size > 0 && newOnes.length > 0) {
+          alertNewOrders(newOnes);
+        }
+        knownOrderIds.current = new Set(fetched.map(o => o.id));
+      }
     } catch (err) {
       if (err.response?.status !== 401) Alert.alert('Error', 'Failed to load orders');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [tab]);
+  }, [tab, alertNewOrders]);
 
-  useEffect(() => { fetchOrders(); }, [fetchOrders]);
+  // Initial load (silent = no alert on first fetch)
+  useEffect(() => {
+    knownOrderIds.current = new Set();
+    fetchOrders(true, true);
+  }, [fetchOrders]);
+
+  // Poll every 20s for new pending orders
+  useEffect(() => {
+    if (tab !== 'pending') return;
+    pollRef.current = setInterval(() => fetchOrders(false, false), 20000);
+    return () => clearInterval(pollRef.current);
+  }, [tab, fetchOrders]);
 
   const handleLogout = async () => {
     Alert.alert('Logout', 'Are you sure?', [

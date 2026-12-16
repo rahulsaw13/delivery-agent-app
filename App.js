@@ -45,12 +45,11 @@ async function registerForPushNotifications(agentId) {
       });
     }
 
-    const tokenData = await Notifications.getExpoPushTokenAsync({
-      projectId: '1fb05994-02b7-4dcb-a283-7078db75e9f7',
-    });
-    // For FCM, get the native device token
+    // Get native FCM device token (not Expo push token) for backend FCM delivery
     const { data: fcmToken } = await Notifications.getDevicePushTokenAsync();
-    await saveFcmToken(agentId, fcmToken);
+    if (fcmToken) {
+      await saveFcmToken(agentId, fcmToken);
+    }
   } catch (_) {}
 }
 
