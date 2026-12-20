@@ -5,7 +5,8 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
-import { getOrders, getProfile, resetClient } from '../api/api';
+import { useFocusEffect } from '@react-navigation/native';
+import { getOrders, getProfile, getSummary, resetClient } from '../api/api';
 
 const STATUS_OPTIONS = [
   { label: 'Pending', value: 'pending' },
@@ -26,12 +27,37 @@ export default function OrdersScreen({ navigation, onLogout }) {
   const [tab, setTab] = useState('pending');
   const [search, setSearch] = useState('');
   const [agent, setAgent] = useState(null);
+  const [summary, setSummary] = useState({ pending_orders: 0, delivered_orders: 0, tip_collected: 0, tip_pending: 0 });
   const knownOrderIds = useRef(new Set());
   const pollRef = useRef(null);
 
   useEffect(() => {
     AsyncStorage.getItem('delivery_agent').then(v => v && setAgent(JSON.parse(v)));
+    // Defer slightly so navigation stack settles before the first API call
+    setTimeout(fetchSummary, 500);
   }, []);
+
+  // Refresh summary whenever screen comes into focus (e.g. returning from OrderDetail)
+  useFocusEffect(
+    useCallback(() => {
+      fetchSummary();
+    }, [])
+  );
+
+  const fetchSummary = async () => {
+    try {
+      const res = await getSummary();
+      if (res.data) setSummary(res.data);
+    } catch (_) {
+      // Retry once after 2s — first-mount call can race with navigation animation
+      setTimeout(async () => {
+        try {
+          const res = await getSummary();
+          if (res.data) setSummary(res.data);
+        } catch (__) {}
+      }, 2000);
+    }
+  };
 
   const appStateRef = useRef(AppState.currentState);
   useEffect(() => {
@@ -94,10 +120,12 @@ export default function OrdersScreen({ navigation, onLogout }) {
     fetchOrders(true, true);
   }, [fetchOrders]);
 
-  // Poll every 20s for new pending orders
+  // Poll every 20s for new pending orders + refresh KPI summary
   useEffect(() => {
-    if (tab !== 'pending') return;
-    pollRef.current = setInterval(() => fetchOrders(false, false), 20000);
+    pollRef.current = setInterval(() => {
+      if (tab === 'pending') fetchOrders(false, false);
+      fetchSummary();
+    }, 20000);
     return () => clearInterval(pollRef.current);
   }, [tab, fetchOrders]);
 
@@ -178,6 +206,26 @@ export default function OrdersScreen({ navigation, onLogout }) {
         </TouchableOpacity>
       </View>
 
+      {/* Summary Cards */}
+      <View style={styles.summaryRow}>
+        <View style={[styles.summaryCard, { borderLeftColor: '#f97316' }]}>
+          <Text style={styles.summaryLabel}>Pending</Text>
+          <Text style={[styles.summaryValue, { color: '#f97316' }]}>{summary.pending_orders}</Text>
+        </View>
+        <View style={[styles.summaryCard, { borderLeftColor: '#16a34a' }]}>
+          <Text style={styles.summaryLabel}>Delivered</Text>
+          <Text style={[styles.summaryValue, { color: '#16a34a' }]}>{summary.delivered_orders}</Text>
+        </View>
+        <View style={[styles.summaryCard, { borderLeftColor: '#2563eb' }]}>
+          <Text style={styles.summaryLabel}>Tip Got</Text>
+          <Text style={[styles.summaryValue, { color: '#2563eb' }]}>₹{parseFloat(summary.tip_collected || 0).toFixed(0)}</Text>
+        </View>
+        <View style={[styles.summaryCard, { borderLeftColor: '#eab308' }]}>
+          <Text style={styles.summaryLabel}>Tip Due</Text>
+          <Text style={[styles.summaryValue, { color: '#eab308' }]}>₹{parseFloat(summary.tip_pending || 0).toFixed(0)}</Text>
+        </View>
+      </View>
+
       {/* Tabs */}
       <View style={styles.tabs}>
         {STATUS_OPTIONS.map(opt => (
@@ -215,7 +263,7 @@ export default function OrdersScreen({ navigation, onLogout }) {
             refreshControl={
               <RefreshControl
                 refreshing={refreshing}
-                onRefresh={() => { setRefreshing(true); fetchOrders(false); }}
+                onRefresh={() => { setRefreshing(true); fetchOrders(false); fetchSummary(); }}
                 colors={['#F5B800']}
               />
             }
@@ -255,6 +303,24 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   logoutText: { fontSize: 13, fontWeight: '700', color: '#111' },
+  summaryRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    gap: 8,
+    backgroundColor: '#f9fafb',
+  },
+  summaryCard: {
+    flex: 1,
+    backgroundColor: '#fff',
+    borderRadius: 10,
+    borderLeftWidth: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    elevation: 1,
+  },
+  summaryLabel: { fontSize: 10, color: '#6b7280', marginBottom: 2 },
+  summaryValue: { fontSize: 18, fontWeight: '700' },
   tabs: {
     flexDirection: 'row',
     backgroundColor: '#fff',

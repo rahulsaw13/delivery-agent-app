@@ -87,11 +87,17 @@ export const setPaymentMethod = (orderId, data) =>
 export const recordCashPayment = (orderId, data) =>
   withRetry(() => client.patch(`/delivery_agent/orders/${orderId}/record_cash_payment`, data));
 
+export const markTipPaid = (orderId) =>
+  withRetry(() => client.post(`/orders/${orderId}/tip/pay`, {}));
+
 export const updateLocation = (data) =>
   withRetry(() => client.post('/delivery_agent/update_location', data));
 
 export const getProfile = () =>
   withRetry(() => client.get('/delivery_agent/profile'));
+
+export const getSummary = () =>
+  withRetry(() => client.get('/delivery_agent/summary'));
 
 export const saveFcmToken = (userId, token) =>
   withRetry(() => client.post('/fcm/register', { user_id: userId, token }));

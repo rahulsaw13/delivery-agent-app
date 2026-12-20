@@ -5,7 +5,8 @@ import {
 } from 'react-native';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
-import { getOrderDetail, markDelivered, cancelOrder, setPaymentMethod, recordCashPayment, updateLocation, createRazorpayOrder } from '../api/api';
+import * as Notifications from 'expo-notifications';
+import { getOrderDetail, markDelivered, cancelOrder, setPaymentMethod, recordCashPayment, updateLocation, createRazorpayOrder, markTipPaid } from '../api/api';
 import RazorpayCheckout from 'react-native-razorpay';
 
 function normalizeDate(value) {
@@ -23,6 +24,8 @@ export default function OrderDetailScreen({ route, navigation }) {
   const [gpsStatus, setGpsStatus] = useState('');
   const locationWatchRef = useRef(null);
   const locationIntervalRef = useRef(null);
+  const tipPollRef = useRef(null);
+  const knownTipAmount = useRef(null);
 
   // Payment state
   const [payMethod, setPayMethod] = useState('');
@@ -43,7 +46,12 @@ export default function OrderDetailScreen({ route, navigation }) {
 
   useEffect(() => {
     fetchOrder();
-    return () => stopTracking();
+    // Poll order detail every 15s to catch tip updates from customer
+    tipPollRef.current = setInterval(() => silentRefreshOrder(), 15000);
+    return () => {
+      stopTracking();
+      if (tipPollRef.current) clearInterval(tipPollRef.current);
+    };
   }, [orderId]);
 
   const fetchOrder = async () => {
@@ -52,13 +60,51 @@ export default function OrderDetailScreen({ route, navigation }) {
       const res = await getOrderDetail(orderId);
       const o = res.data?.data || res.data;
       setOrder(o);
-      // Don't pre-fill cash amount — agent must enter manually to confirm collection
+      knownTipAmount.current = parseFloat(o?.tip_amount || 0);
+      // If payment already recorded on backend, mark as saved and pre-fill method
+      const ps = (o?.payment_status || '').toLowerCase();
+      const alreadyPaid = ps === 'paid' || ps === 'paid_offline' || ps === 'paid_online';
+      if (alreadyPaid) {
+        setPaymentSaved(true);
+        const mode = (o?.payment_mode || '').toLowerCase();
+        if (mode.includes('upi') || mode.includes('online') || ps === 'paid_online') {
+          setPayMethod('upi');
+          setUpiPaid(true);
+        } else if (mode.includes('cash') || mode.includes('cod')) {
+          setPayMethod('cash');
+        }
+      }
     } catch (err) {
       Alert.alert('Error', 'Failed to load order');
       navigation.goBack();
     } finally {
       setLoading(false);
     }
+  };
+
+  const silentRefreshOrder = async () => {
+    try {
+      const res = await getOrderDetail(orderId);
+      const o = res.data?.data || res.data;
+      const newTip = parseFloat(o?.tip_amount || 0);
+      const prevTip = knownTipAmount.current ?? 0;
+      // Notify delivery agent when customer adds or increases tip
+      if (newTip > prevTip && newTip > 0) {
+        knownTipAmount.current = newTip;
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: '🎉 Customer added a tip!',
+            body: `₹${newTip.toFixed(0)} tip on Order #${orderId} — ${o?.tip_payment_method === 'cash' ? 'collect in cash' : 'paid via UPI'}`,
+            sound: true,
+            priority: Notifications.AndroidNotificationPriority.HIGH,
+          },
+          trigger: null,
+        });
+      } else {
+        knownTipAmount.current = newTip;
+      }
+      setOrder(o);
+    } catch (_) {}
   };
 
   const isTrackable = () => {
@@ -157,16 +203,31 @@ export default function OrderDetailScreen({ route, navigation }) {
     }
   };
 
+  const cashTipToCollect = () => {
+    if (order?.tip_payment_method === 'cash' && order?.tip_payment_status !== 'paid') {
+      return parseFloat(order?.tip_amount || 0);
+    }
+    return 0;
+  };
+
+  const totalToCollect = () => {
+    return parseFloat(order?.total_price || 0) + cashTipToCollect();
+  };
+
   const handleSavePayment = async () => {
     if (!payMethod) { Alert.alert('Error', 'Select payment method'); return; }
     if (payMethod === 'cash') {
       if (!receiverName.trim()) { Alert.alert('Error', 'Enter receiver name'); return; }
       const received = parseFloat(cashAmount) || 0;
-      const total = parseFloat(order?.total_price || 0);
-      if (received < total) {
+      const expected = totalToCollect();
+      if (received < expected) {
+        const tip = cashTipToCollect();
+        const baseTotal = parseFloat(order?.total_price || 0);
         Alert.alert(
           'Insufficient Cash',
-          `Order total is ₹${total.toFixed(2)}. Enter the full amount received (₹${total.toFixed(2)}).`
+          tip > 0
+            ? `Collect ₹${baseTotal.toFixed(2)} (order) + ₹${tip.toFixed(2)} (tip) = ₹${expected.toFixed(2)} total.`
+            : `Order total is ₹${expected.toFixed(2)}. Enter the full amount received.`
         );
         return;
       }
@@ -179,6 +240,9 @@ export default function OrderDetailScreen({ route, navigation }) {
           cash_received_amount: parseFloat(cashAmount) || 0,
           receiver_name: receiverName.trim(),
         });
+        if (order?.tip_payment_method === 'cash' && parseFloat(order?.tip_amount || 0) > 0) {
+          await markTipPaid(orderId);
+        }
       }
       setPaymentSaved(true);
       Alert.alert('Saved', 'Payment recorded.');
@@ -195,13 +259,13 @@ export default function OrderDetailScreen({ route, navigation }) {
         Alert.alert('Select Payment', 'Select Cash or UPI before marking as delivered.');
         return;
       }
-      if (payMethod === 'cash') {
+      if (payMethod === 'cash' && !paymentSaved) {
         const received = parseFloat(cashAmount) || 0;
-        const total = parseFloat(order?.total_price || 0);
-        if (received < total) {
+        const expected = totalToCollect();
+        if (received < expected) {
           Alert.alert(
             'Insufficient Cash',
-            `Order total is ₹${total.toFixed(2)} but cash received is ₹${received.toFixed(2)}. Collect full amount first.`,
+            `Need ₹${expected.toFixed(2)} but received ₹${received.toFixed(2)}. Collect full amount first.`,
             [{ text: 'OK' }]
           );
           return;
@@ -399,6 +463,24 @@ export default function OrderDetailScreen({ route, navigation }) {
                 <Text style={styles.itemPrice}>₹{(parseFloat(item.price || 0) * item.quantity).toFixed(2)}</Text>
               </View>
             ))}
+            {parseFloat(order.tip_amount || 0) > 0 && (
+              <View style={[styles.totalRow, {
+                backgroundColor: order.tip_payment_status === 'paid' ? '#f0fdf4' : '#fff7ed',
+              }]}>
+                <Text style={[styles.totalLabel, {
+                  color: order.tip_payment_status === 'paid' ? '#16a34a' : '#ea580c',
+                }]}>
+                  {order.tip_payment_status === 'paid'
+                    ? '✅ Tip (UPI received)'
+                    : order.tip_payment_method === 'cash'
+                      ? '💰 Tip (collect cash)'
+                      : '🎁 Tip (for you)'}
+                </Text>
+                <Text style={[styles.totalValue, {
+                  color: order.tip_payment_status === 'paid' ? '#16a34a' : '#ea580c',
+                }]}>₹{parseFloat(order.tip_amount).toFixed(2)}</Text>
+              </View>
+            )}
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>Total</Text>
               <Text style={styles.totalValue}>₹{parseFloat(order.total_price || 0).toFixed(2)}</Text>
@@ -406,83 +488,128 @@ export default function OrderDetailScreen({ route, navigation }) {
           </View>
         )}
 
-        {/* Payment Collection (COD only) */}
-        {isCOD && isTrackable() && (
+        {/* Payment Status — always shown when trackable */}
+        {isTrackable() && (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Payment Collection</Text>
-            <View style={styles.payMethods}>
-              {['cash', 'upi'].map(m => (
-                <TouchableOpacity
-                  key={m}
-                  style={[styles.payMethodBtn, payMethod === m && styles.payMethodBtnActive]}
-                  onPress={() => setPayMethod(m)}
-                >
-                  <Text style={[styles.payMethodText, payMethod === m && styles.payMethodTextActive]}>
-                    {m === 'cash' ? '💵 Cash' : '📱 UPI'}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            {payMethod === 'cash' && (
+            <Text style={styles.sectionTitle}>Payment</Text>
+
+            {/* Non-COD: online payment already received */}
+            {!isCOD && (
+              <View style={[styles.upiPaidBadge, { marginTop: 4 }]}>
+                <Text style={styles.upiPaidText}>
+                  ✅ Paid Online — ₹{parseFloat(order?.total_price || 0).toFixed(2)}
+                </Text>
+                <Text style={[styles.fieldLabel, { marginTop: 4, textAlign: 'center' }]}>
+                  {order?.payment_mode || 'Online'}
+                </Text>
+              </View>
+            )}
+
+            {/* COD: payment already recorded (from backend or just saved) */}
+            {isCOD && paymentSaved && (
               <>
-                <Text style={styles.fieldLabel}>Amount Received</Text>
-                <TextInput
-                  style={styles.input}
-                  value={cashAmount}
-                  onChangeText={setCashAmount}
-                  keyboardType="numeric"
-                  placeholder="Amount"
-                />
+                <View style={[styles.upiPaidBadge, { marginTop: 4 }]}>
+                  <Text style={styles.upiPaidText}>
+                    ✅ Payment Collected — ₹{parseFloat(order?.total_price || 0).toFixed(2)}
+                  </Text>
+                  <Text style={[styles.fieldLabel, { marginTop: 4, textAlign: 'center' }]}>
+                    {payMethod === 'upi' ? 'via UPI' : payMethod === 'cash' ? 'via Cash' : ''}
+                  </Text>
+                </View>
+                {parseFloat(order?.tip_amount || 0) > 0 && (
+                  <View style={[styles.upiPaidBadge, { marginTop: 8, backgroundColor: order?.tip_payment_status === 'paid' ? '#f0fdf4' : '#fff7ed' }]}>
+                    <Text style={[styles.upiPaidText, { color: order?.tip_payment_status === 'paid' ? '#16a34a' : '#ea580c' }]}>
+                      {order?.tip_payment_status === 'paid'
+                        ? `✅ Tip ₹${parseFloat(order.tip_amount).toFixed(2)} — received via UPI`
+                        : `💰 Tip ₹${parseFloat(order.tip_amount).toFixed(2)} — collected in cash`}
+                    </Text>
+                  </View>
+                )}
               </>
             )}
-            {payMethod === 'upi' && (
-              <View style={styles.upiQrContainer}>
-                <Text style={styles.upiQrAmount}>₹{parseFloat(order?.total_price || 0).toFixed(2)}</Text>
-                {upiPaid ? (
-                  <View style={styles.upiPaidBadge}>
-                    <Text style={styles.upiPaidText}>✅ UPI Payment Received</Text>
+
+            {/* COD: payment not yet collected — show collection form */}
+            {isCOD && !paymentSaved && (
+              <>
+                <View style={styles.payMethods}>
+                  {['cash', 'upi'].map(m => (
+                    <TouchableOpacity
+                      key={m}
+                      style={[styles.payMethodBtn, payMethod === m && styles.payMethodBtnActive]}
+                      onPress={() => setPayMethod(m)}
+                    >
+                      <Text style={[styles.payMethodText, payMethod === m && styles.payMethodTextActive]}>
+                        {m === 'cash' ? '💵 Cash' : '📱 UPI'}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                {payMethod === 'cash' && (
+                  <>
+                    {cashTipToCollect() > 0 && (
+                      <View style={{ backgroundColor: '#fff7ed', borderRadius: 10, padding: 10, marginBottom: 8 }}>
+                        <Text style={{ color: '#ea580c', fontSize: 13, fontWeight: '700' }}>
+                          💰 Collect tip in cash: ₹{cashTipToCollect().toFixed(2)}
+                        </Text>
+                        <Text style={{ color: '#92400e', fontSize: 11, marginTop: 2 }}>
+                          Total to collect: ₹{parseFloat(order?.total_price || 0).toFixed(2)} + ₹{cashTipToCollect().toFixed(2)} = ₹{totalToCollect().toFixed(2)}
+                        </Text>
+                      </View>
+                    )}
+                    <Text style={styles.fieldLabel}>
+                      Amount Received {cashTipToCollect() > 0 ? `(₹${totalToCollect().toFixed(2)} total)` : ''}
+                    </Text>
+                    <TextInput
+                      style={styles.input}
+                      value={cashAmount}
+                      onChangeText={setCashAmount}
+                      keyboardType="numeric"
+                      placeholder={`₹${totalToCollect().toFixed(2)}`}
+                    />
+                    <Text style={styles.fieldLabel}>Received By</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={receiverName}
+                      onChangeText={setReceiverName}
+                      placeholder="Receiver name"
+                    />
+                  </>
+                )}
+                {payMethod === 'upi' && (
+                  <View style={styles.upiQrContainer}>
+                    <Text style={styles.upiQrAmount}>₹{parseFloat(order?.total_price || 0).toFixed(2)}</Text>
+                    {upiPaid ? (
+                      <View style={styles.upiPaidBadge}>
+                        <Text style={styles.upiPaidText}>✅ UPI Payment Received</Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        style={[styles.upiPayBtn, upiLoading && { opacity: 0.6 }]}
+                        onPress={handleUpiPayment}
+                        disabled={upiLoading}
+                      >
+                        {upiLoading
+                          ? <ActivityIndicator color="#fff" />
+                          : <Text style={styles.upiPayBtnText}>📱 Collect UPI Payment</Text>
+                        }
+                      </TouchableOpacity>
+                    )}
+                    <Text style={styles.upiQrHint}>Opens Razorpay — customer pays via UPI / QR</Text>
                   </View>
-                ) : (
+                )}
+                {!(payMethod === 'upi' && upiPaid) && (
                   <TouchableOpacity
-                    style={[styles.upiPayBtn, upiLoading && { opacity: 0.6 }]}
-                    onPress={handleUpiPayment}
-                    disabled={upiLoading}
+                    style={[styles.saveBtn, savingPayment && styles.saveBtnDisabled]}
+                    onPress={handleSavePayment}
+                    disabled={savingPayment}
                   >
-                    {upiLoading
-                      ? <ActivityIndicator color="#fff" />
-                      : <Text style={styles.upiPayBtnText}>📱 Collect UPI Payment</Text>
+                    {savingPayment
+                      ? <ActivityIndicator color="#111" />
+                      : <Text style={styles.saveBtnText}>Save Payment</Text>
                     }
                   </TouchableOpacity>
                 )}
-                <Text style={styles.upiQrHint}>Opens Razorpay — customer pays via UPI / QR</Text>
-              </View>
-            )}
-            {payMethod === 'cash' && (
-              <>
-                <Text style={styles.fieldLabel}>Received By</Text>
-                <TextInput
-                  style={styles.input}
-                  value={receiverName}
-                  onChangeText={setReceiverName}
-                  placeholder="Receiver name"
-                />
               </>
-            )}
-            {paymentSaved ? (
-              <View style={[styles.upiPaidBadge, { marginTop: 12 }]}>
-                <Text style={styles.upiPaidText}>✅ Payment Saved</Text>
-              </View>
-            ) : (payMethod === 'upi' && upiPaid) ? null : (
-              <TouchableOpacity
-                style={[styles.saveBtn, savingPayment && styles.saveBtnDisabled]}
-                onPress={handleSavePayment}
-                disabled={savingPayment}
-              >
-                {savingPayment
-                  ? <ActivityIndicator color="#111" />
-                  : <Text style={styles.saveBtnText}>Save Payment</Text>
-                }
-              </TouchableOpacity>
             )}
           </View>
         )}
